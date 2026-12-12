@@ -135,6 +135,36 @@
 
     #tapBtn { min-height: 96px; font-size: 1.6rem; border-radius: 24px; }
 
+    /* ---------- 콤보 · 부스트 · 최고 기록 ---------- */
+    .fx {
+      min-height: 44px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .combo, .boost {
+      padding: 4px 16px;
+      border-radius: 999px;
+      font-weight: 800;
+    }
+    .combo { background: var(--green-700); color: #fff; font-size: 1.15rem; animation: pop 0.2s ease-out; }
+    .boost { background: var(--accent); color: #3a2a00; animation: pulse 0.5s ease-in-out infinite alternate; }
+    @keyframes pop { from { transform: scale(1.35); } to { transform: scale(1); } }
+    @keyframes pulse { from { transform: scale(1); } to { transform: scale(1.08); } }
+    @media (prefers-reduced-motion: reduce) {
+      .combo, .boost { animation: none; }
+    }
+    .best {
+      margin: 0;
+      padding: 8px 14px;
+      border-radius: 12px;
+      background: var(--green-100);
+      color: var(--green-900);
+      font-weight: 700;
+    }
+
     /* ---------- 결과 화면 ---------- */
     .result-title { margin: 0; font-size: 1.6rem; color: var(--green-900); }
     textarea {
@@ -166,6 +196,7 @@
 
     <!-- 시작 -->
     <section id="screenStart">
+      <p id="best" class="best" hidden></p>
       <button id="startSensor" class="primary" type="button">📱 흔들어서 시작</button>
       <button id="startButton" type="button">👆 버튼으로 시작</button>
       <p class="note">12초 안에 게이지를 가득 채우면 성공이에요. 첫 번째 흔들기(또는 누르기)부터 시간이 가요.</p>
@@ -182,6 +213,11 @@
       <div id="gauge" class="gauge" role="progressbar" aria-label="게이지" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
         <div id="gaugeFill" class="gauge-fill"></div>
         <div id="gaugeText" class="gauge-text">0%</div>
+      </div>
+
+      <div class="fx" aria-live="off">
+        <span id="combo" class="combo" hidden></span>
+        <span id="boost" class="boost" hidden>🔥 부스트! 게이지가 2배로 차요</span>
       </div>
 
       <div id="stage" class="stage">
@@ -220,13 +256,17 @@
       var DECAY = 2.5;          // 가만히 있으면 1초에 2.5% 줄어든다
       var SHAKE_DELTA = 12;     // 가속도가 이만큼(m/s²) 바뀌면 "한 번 흔들었다"
       var COOLDOWN_MS = 120;    // 같은 흔들기를 두 번 세지 않게
-      var TAP_GAIN = 6;         // 버튼 한 번에 6%
+      var TAP_GAIN = 5;         // 버튼 한 번에 5% (콤보·부스트가 곱해진다)
       var SENSOR_WAIT_MS = 1500;
+      var COMBO_WINDOW = 700;   // 이 시간(ms) 안에 이어서 하면 콤보
+      var BOOST_MS = 2500;      // 부스트 지속 시간
+      var BEST_KEY = "shakeGameBest";
 
       var $ = function (id) { return document.getElementById(id); };
       var screens = { start: $("screenStart"), play: $("screenPlay"), done: $("screenDone") };
 
       var s = null; // 게임 상태
+      showBest();
 
       function show(name) {
         Object.keys(screens).forEach(function (k) { screens[k].hidden = (k !== name); });
@@ -237,7 +277,9 @@
           mode: mode, gauge: 0, count: 0,
           startedAt: 0, running: true,
           prevA: null, lastShakeAt: 0,
-          gotSensor: false, raf: 0, lastTick: 0, shakeTimer: 0
+          gotSensor: false, raf: 0, lastTick: 0, shakeTimer: 0,
+          combo: 0, maxCombo: 0, lastHitAt: 0,
+          boostUntil: 0, nextBoostAt: 0, boostHits: 0
         };
       }
 
@@ -268,7 +310,7 @@
 
       $("startButton").addEventListener("click", function () { begin("button", ""); });
       $("toButton").addEventListener("click", function () { switchToButton("버튼 모드로 바꿨어요."); });
-      $("again").addEventListener("click", function () { show("start"); });
+      $("again").addEventListener("click", function () { showBest(); show("start"); });
 
       function begin(mode, note) {
         stopLoop();
@@ -320,8 +362,8 @@
           var now = performance.now();
           if (d >= SHAKE_DELTA && now - s.lastShakeAt >= COOLDOWN_MS) {
             s.lastShakeAt = now;
-            // 세게 흔들수록 조금 더 채워진다 (4% ~ 6%)
-            add(4 + Math.min((d - SHAKE_DELTA) / 10, 1) * 2);
+            // 세게 흔들수록 조금 더 채워진다 (3% ~ 5%)
+            add(3 + Math.min((d - SHAKE_DELTA) / 10, 1) * 2);
           }
         }
         s.prevA = a;
@@ -332,9 +374,20 @@
       });
 
       function add(amount) {
-        if (!s.startedAt) s.startedAt = performance.now();
+        var now = performance.now();
+        if (!s.startedAt) {
+          s.startedAt = now;
+          s.nextBoostAt = now + 3000 + Math.random() * 2000; // 첫 부스트는 3~5초 뒤
+        }
+        // 콤보: 0.7초 안에 이어서 하면 +1, 멈추면 1부터 다시
+        s.combo = (s.lastHitAt && now - s.lastHitAt <= COMBO_WINDOW) ? s.combo + 1 : 1;
+        s.lastHitAt = now;
+        if (s.combo > s.maxCombo) s.maxCombo = s.combo;
+        var mult = 1 + Math.min(s.combo - 1, 4) * 0.15;   // 콤보가 높을수록 최대 1.6배
+        var boosted = now < s.boostUntil;                  // 부스트 중이면 2배
+        if (boosted) s.boostHits += 1;
         s.count += 1;
-        s.gauge = Math.min(100, s.gauge + amount);
+        s.gauge = Math.min(100, s.gauge + amount * mult * (boosted ? 2 : 1));
         if (navigator.vibrate) navigator.vibrate(15);
         var stage = $("stage");
         stage.classList.add("shaking");
@@ -352,6 +405,11 @@
         s.lastTick = now;
         if (s.startedAt) {
           s.gauge = Math.max(0, s.gauge - DECAY * dt / 1000);
+          if (now >= s.boostUntil && now >= s.nextBoostAt) {
+            s.boostUntil = now + BOOST_MS;                       // 부스트 시작
+            s.nextBoostAt = s.boostUntil + 3000 + Math.random() * 2000; // 다음 부스트는 3~5초 쉰 뒤
+          }
+          if (s.combo && now - s.lastHitAt > COMBO_WINDOW) s.combo = 0; // 콤보 끊김
           if (now - s.startedAt >= LIMIT_MS) { render(); fail(); return; }
         }
         render();
@@ -365,6 +423,13 @@
         $("gauge").setAttribute("aria-valuenow", String(pct));
         var left = s.startedAt ? Math.max(0, LIMIT_MS - (performance.now() - s.startedAt)) : LIMIT_MS;
         $("timer").textContent = (left / 1000).toFixed(1) + "초";
+        var comboEl = $("combo");
+        comboEl.hidden = !(s.running && s.combo >= 2);
+        if (!comboEl.hidden && comboEl.textContent !== "콤보 ×" + s.combo) {
+          comboEl.textContent = "콤보 ×" + s.combo;
+          comboEl.style.animation = "none"; void comboEl.offsetWidth; comboEl.style.animation = ""; // 올라갈 때마다 톡 튀게
+        }
+        $("boost").hidden = !(s.running && performance.now() < s.boostUntil);
       }
 
       function stopLoop() {
@@ -376,12 +441,18 @@
 
       function success() {
         var sec = (performance.now() - s.startedAt) / 1000;
-        var mode = s.mode, count = s.count;
+        var mode = s.mode, count = s.count, maxCombo = s.maxCombo, boostHits = s.boostHits;
         stopLoop();
         if (navigator.vibrate) navigator.vibrate([120, 60, 240]);
-        $("resultTitle").textContent = "🎉 성공! 게이지 100%";
-        $("resultLead").textContent = "이 커밋 메시지를 복사해서 커밋에 붙여 넣어 보세요.";
-        $("commitMsg").value = buildMessage(sec, mode, count);
+        var best = loadBest();
+        var isRecord = best === null || sec < best;
+        if (isRecord) saveBest(sec);
+        $("resultTitle").textContent = isRecord ? "🏆 신기록! 게이지 100%" : "🎉 성공! 게이지 100%";
+        $("resultLead").textContent =
+          (isRecord ? "최고 기록을 " + sec.toFixed(1) + "초로 바꿨어요. "
+                    : "내 최고 기록은 " + best.toFixed(1) + "초예요. ") +
+          "이 커밋 메시지를 복사해서 커밋에 붙여 넣어 보세요.";
+        $("commitMsg").value = buildMessage(sec, mode, count, maxCombo, boostHits);
         $("copyNote").textContent = "";
         $("msgBox").hidden = false;
         show("done");
@@ -395,7 +466,24 @@
         show("done");
       }
 
-      function buildMessage(sec, mode, count) {
+      // 최고 기록은 이 기기의 브라우저에만 저장한다 (저장이 막힌 환경이면 그냥 건너뜀)
+      function loadBest() {
+        try {
+          var v = parseFloat(localStorage.getItem(BEST_KEY));
+          return isFinite(v) && v > 0 ? v : null;
+        } catch (e) { return null; }
+      }
+      function saveBest(sec) {
+        try { localStorage.setItem(BEST_KEY, String(sec)); } catch (e) {}
+      }
+      function showBest() {
+        var b = loadBest();
+        var el = $("best");
+        el.hidden = (b === null);
+        if (b !== null) el.textContent = "🏆 내 최고 기록 " + b.toFixed(1) + "초";
+      }
+
+      function buildMessage(sec, mode, count, maxCombo, boostHits) {
         var type, subject;
         if (sec <= 5)      { type = "feat";  subject = "번개처럼 게이지 100% 달성"; }
         else if (sec <= 9) { type = "fix";   subject = "부족했던 게이지를 100%로 채움"; }
@@ -404,7 +492,9 @@
         var body = [
           "- 방식: " + (sensor ? "휴대폰 흔들기" : "버튼 누르기"),
           "- 걸린 시간: " + sec.toFixed(1) + "초",
-          "- " + (sensor ? "흔든" : "누른") + " 횟수: " + count + "회"
+          "- " + (sensor ? "흔든" : "누른") + " 횟수: " + count + "회",
+          "- 최대 콤보: " + maxCombo + "연속",
+          "- 부스트 적중: " + boostHits + "회"
         ].join("\n");
         return type + ": " + subject + "\n\n" + body;
       }
